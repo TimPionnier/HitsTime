@@ -57,6 +57,9 @@ type ClipStatus = 'idle' | 'playing' | 'done';
 
 const BATCH_SIZE = 10;
 const PREFETCH_AT = 5;
+
+const PREVIEW_MAX_ATTEMPTS = 3;
+const PREVIEW_RETRY_DELAY_MS = 3000;
 const REVEAL_MS = 1600;
 const TIMER_POLL_MS = 100;
 
@@ -105,7 +108,6 @@ interface AppState {
   t: (key: TKey, vars?: TVars) => string;
   setLang: (lang: Lang) => void;
   setGuess: (field: keyof TrackGuess, value: string) => void;
-  init: () => void;
   startGame: (mode?: GameMode) => Promise<void>;
   playClip: () => void;
   place: (index: number) => void;
@@ -235,12 +237,14 @@ export const useApp = create<AppState>((set, get) => {
     set({ screen: 'end', endTimeline });
   };
 
-  /** Tracks already retried this run, so a genuinely dead preview asks once. */
-  const previewRetried = new Set<string>();
+  /** Attempts spent per track this run, so a genuinely dead preview stops asking. */
+  const previewAttempts = new Map<string, number>();
 
   /**
-   * A clip failed. Re-resolve the track and try once more; only if that also
-   * comes back empty do we tell the player to place it blind.
+   * A clip failed to play. Re-resolve the track and try again, a few times and
+   * with a pause in between: a failure here is usually an expired link or a
+   * transient Deezer hiccup, not a missing preview. A track Deezer reports with
+   * no preview at all is dead and gives up at once.
    */
   const retryPreview = (trackId: string) => {
     const { provider, t } = get();
@@ -251,30 +255,38 @@ export const useApp = create<AppState>((set, get) => {
       }, 4000);
     };
 
-    if (!provider.getOnePlayback || previewRetried.has(trackId)) {
+    const attempts = previewAttempts.get(trackId) ?? 0;
+    if (!provider.getOnePlayback || attempts >= PREVIEW_MAX_ATTEMPTS) {
       give_up();
       return;
     }
-    previewRetried.add(trackId);
+    previewAttempts.set(trackId, attempts + 1);
     set({ clip: { status: 'idle', progress: 0 }, error: t('dailyRetrying') });
 
-    provider
-      .getOnePlayback(trackId)
-      .then((live) => {
-        const cur = get();
-        if (cur.game?.mystery?.id !== trackId) return;
-        if (!live.previewUrl) {
-          give_up();
-          return;
-        }
-        // Patch the resolved URL into the card and play it.
-        const mystery = { ...cur.game.mystery, providerData: { previewUrl: live.previewUrl } };
-        set({ game: { ...cur.game, mystery }, error: null, clip: { status: 'idle', progress: 0 } });
-        get().playClip();
-      })
-      .catch(() => {
-        if (get().game?.mystery?.id === trackId) give_up();
-      });
+    const resolveOnce = () => {
+      if (get().game?.mystery?.id !== trackId) return;
+      provider
+        .getOnePlayback?.(trackId)
+        .then((live) => {
+          const cur = get();
+          if (cur.game?.mystery?.id !== trackId) return;
+          if (!live.previewUrl) {
+            give_up();
+            return;
+          }
+          // Patch the resolved URL into the card and play it.
+          const mystery = { ...cur.game.mystery, providerData: { previewUrl: live.previewUrl } };
+          set({ game: { ...cur.game, mystery }, error: null, clip: { status: 'idle', progress: 0 } });
+          get().playClip();
+        })
+        .catch(() => {
+          if (get().game?.mystery?.id === trackId) retryPreview(trackId);
+        });
+    };
+
+    // The first retry goes out at once; later ones wait so a quota window can clear.
+    if (attempts === 0) resolveOnce();
+    else window.setTimeout(resolveOnce, PREVIEW_RETRY_DELAY_MS);
   };
 
   /** Seal the daily run: stop the clock, score it, land on the end screen. */
@@ -421,18 +433,6 @@ export const useApp = create<AppState>((set, get) => {
 
     setGuess: (field, value) => set({ guess: { ...get().guess, [field]: value } }),
 
-    /** Called on app boot to start prefetching tracks. */
-    init: () => {
-      const { provider, playlist } = get();
-      set({ prefetching: true });
-      fetchBatch(provider, playlist.id)
-        .then(({ tracks, raw }) => {
-          set({ prefetchedTracks: tracks, rawTrackData: raw, prefetching: false });
-        })
-        .catch(() => {
-          set({ prefetching: false, error: get().t('loadError') });
-        });
-    },
 
     startGame: async (modeOverride?: GameMode) => {
       const { provider, playlist, t } = get();
@@ -704,8 +704,6 @@ export const useApp = create<AppState>((set, get) => {
         loading: false,
         usedTrackIds: new Set<string>(),
       });
-      // Prefetch for next game
-      get().init();
     },
 
     replaySame: async () => {
@@ -799,7 +797,7 @@ export const useApp = create<AppState>((set, get) => {
           poolVersion: challenge.poolVersion,
         });
 
-        previewRetried.clear();
+        previewAttempts.clear();
         const dailyTimer = new DailyTimer(attempt.rawActiveMs);
         setTimer(dailyTimer);
         roundStartMs = attempt.rawActiveMs;
@@ -869,8 +867,6 @@ export const useApp = create<AppState>((set, get) => {
         prefetching: false,
         usedTrackIds: new Set<string>(),
       });
-      // Prefetch for next game
-      get().init();
     },
   };
 });

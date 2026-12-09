@@ -55,6 +55,31 @@ Date resolution priority: `date-overrides.json` → Deezer track date → Deezer
 
 ---
 
+## Dead previews (replacements)
+
+Deezer can drop a track's preview after its pool was frozen. Preview URLs themselves expire
+in about 15 minutes (`hdnea=exp=`), so they cannot be baked into the shards: the client
+always asks Deezer for them, for the 11 tracks of the day only. The playlist is no longer
+paginated at boot (it was ~44 of Deezer's 50-requests-per-5s budget); it loads when a regular
+game starts.
+
+- `src/daily/replacements.json` is append-only: `{ date, dead, with }`. `build/dailyShards.ts`
+  applies it through `applyReplacements` (`src/engine/replacements.ts`) when emitting shards.
+  The pool and the golden fixture are untouched.
+- Only a day nobody can play yet may be edited. Date D opens at 10:00 UTC on D-1, so
+  `guard-daily.yml` (08:00 and 09:30 UTC) handles exactly the next unpublished day. Days after
+  that are reported as a warning, not changed.
+- The replacement is the pool track closest in year that keeps years distinct, the artist unique
+  and the difficulty floor, is not used in the same cycle, and is playable now.
+- A track is dead only when two reads 20 s apart both say unreadable or no preview.
+- Manual run: `npx vite-node scripts/guard-daily-previews.mjs --days 3` (dry run; add `--write`
+  to record, `--from YYYY-MM-DD` to inspect a given date). `scripts/check-pool-playability.mjs`
+  lists every dead track of the pools and the days that contain them.
+- A track that comes back is not "reinstated": replacements are per date, and the next pool
+  (`build-daily-pool.mjs`) filters on readable + preview again.
+
+---
+
 ## Fixing a wrong song year
 
 Wrong years typically come from Discogs finding a reissue/compilation instead
@@ -160,6 +185,7 @@ npm test
 |----------|---------|--------------|
 | `deploy.yml` | push to `main`, manual, cron `10:02` and `12:02` UTC | `npm ci` → `npm run lint` → `npm test` → `npm run build` → GitHub Pages |
 | `update-dates.yml` | Mondays 06:00 UTC, manual | Runs `build-date-overrides.mjs` (needs `DISCOGS_TOKEN` secret) and pushes `date-overrides.json` to `main` if changed |
+| `guard-daily.yml` | cron `08:00` and `09:30` UTC, manual | Runs `scripts/guard-daily-previews.mjs`: checks the next UNPUBLISHED day against Deezer and records swaps for dead tracks in `src/daily/replacements.json` (pushes to `main`) |
 | `daily-playlist.yml` | cron `10:05` and `12:05` UTC, manual | Builds, then runs `scripts/export-daily-playlist.mjs` to publish the day's Spotify playlist via ListenBrainz (needs `LISTENBRAINZ_TOKEN` secret) |
 
 - **The deploy cron is what publishes each new day.** `src/build/publishWindow.ts` only
