@@ -23,6 +23,8 @@ import { poolVersionFor } from '../src/daily/pools/registry';
 import { publishableDates } from '../src/build/publishWindow';
 import poolV1 from '../src/daily/pools/pool-v1.json';
 import poolV2 from '../src/daily/pools/pool-v2.json';
+import replacementsJson from '../src/daily/replacements.json';
+import { applyReplacements, type Replacement } from '../src/engine/replacements';
 
 /**
  * Every frozen pool, imported statically.
@@ -46,10 +48,15 @@ function poolFor(dateISO: string): DailyPool {
   return pool;
 }
 
+// The JSON is hand- and bot-edited; an empty file types as never[], hence the cast.
+const REPLACEMENTS = replacementsJson as Replacement[];
+
 export async function generateShards(now = new Date()): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   for (const date of publishableDates(now)) {
-    const challenge: DailyChallenge = await challengeFor(date, poolFor(date));
+    const pool = poolFor(date);
+    const drawn: DailyChallenge = await challengeFor(date, pool);
+    const challenge = applyReplacements(drawn, pool, REPLACEMENTS);
     out.set(date, JSON.stringify(challenge));
   }
   return out;

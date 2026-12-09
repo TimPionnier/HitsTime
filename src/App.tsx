@@ -1,4 +1,3 @@
-import { useEffect } from 'react';
 import { useApp } from './store';
 import { ModeSelect } from './screens/ModeSelect';
 import { GameScreen } from './screens/Game';
@@ -13,14 +12,8 @@ import { translate } from './services/i18n';
 export default function App() {
   const screen = useApp((s) => s.screen);
   const goHome = useApp((s) => s.goHome);
-  const init = useApp((s) => s.init);
   const gameMode = useApp((s) => s.gameMode);
   const lang = useApp((s) => s.lang);
-
-  useEffect(() => {
-    init();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   return (
     <div className="flex h-full flex-col">

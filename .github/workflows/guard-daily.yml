@@ -1,0 +1,61 @@
+name: Guard daily previews
+
+on:
+  schedule:
+    # Before deploy.yml publishes the next day at 10:02 UTC (UTC+14 reaches it at
+    # 10:00 UTC). The 09:30 run is a second chance after a failed first attempt;
+    # the script is idempotent, a track already replaced is not replaced again.
+    - cron: '0 8 * * *'
+    - cron: '30 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: guard-daily
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # The next unpublished day is the only one this job may change: anything
+      # already published has been played, and a swap would alter its answer.
+      - name: Replace dead tracks in the next unpublished day
+        run: npx vite-node scripts/guard-daily-previews.mjs --days 1 --write
+
+      # Days further out are reported, not changed: a person should pick those.
+      - name: Warn about dead tracks in the following days
+        run: |
+          out=$(npx vite-node scripts/guard-daily-previews.mjs --days 3 || true)
+          echo "$out"
+          if echo "$out" | grep -q "DEAD"; then
+            echo "::warning::A track in an upcoming daily challenge has lost its preview. See this run's log."
+          fi
+
+      # A bad entry would fail the build and block every deploy, so prove the
+      # file still applies before it reaches main.
+      - name: Verify replacements
+        run: npx vitest run src/engine/replacements.test.ts
+
+      - name: Commit and push if changed
+        run: |
+          git diff --quiet src/daily/replacements.json && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/daily/replacements.json
+          git commit -m "chore: replace daily track whose preview is gone"
+          git pull --rebase
+          git push

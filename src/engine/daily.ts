@@ -42,7 +42,7 @@ export const CARDS_PER_DAY = ROUNDS + 1;
 export const CYCLE_DAYS = 14;
 
 /** Minimum rounds whose correct slot is strictly inside the timeline. */
-const MIN_INTERIOR = 4;
+export const MIN_INTERIOR = 4;
 
 /** Max artists/decade repeats inside one day. */
 const MAX_PER_DECADE = 4;
