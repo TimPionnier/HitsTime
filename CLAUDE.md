@@ -71,7 +71,9 @@ game starts.
   that are reported as a warning, not changed.
 - The replacement is the pool track closest in year that keeps years distinct, the artist unique
   and the difficulty floor, is not used in the same cycle, and is playable now.
-- A track is dead only when two reads 20 s apart both say unreadable or no preview.
+- A track is dead only when two reads 20 s apart both say Deezer does not offer it in `FR`
+  (`available_countries`). `readable`/`preview` are NOT used: they depend on the caller's country,
+  and the GitHub runner (US) wrongly flagged playable tracks on the first run.
 - Manual run: `npx vite-node scripts/guard-daily-previews.mjs --days 3` (dry run; add `--write`
   to record, `--from YYYY-MM-DD` to inspect a given date). `scripts/check-pool-playability.mjs`
   lists every dead track of the pools and the days that contain them.

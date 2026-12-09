@@ -11,7 +11,10 @@
  * to src/daily/replacements.json, which build/dailyShards.ts applies.
  *
  * A track counts as dead only if two reads, a pause apart, both say so; a
- * network error or quota answer never does. Published days are never touched.
+ * network error or quota answer never does. Availability is judged for the MARKET
+ * country, not the one the script runs from: Deezer's `readable` and `preview` depend on
+ * the caller's location, and the GitHub runner (US) saw tracks as dead that French
+ * players can play. Published days are never touched.
  *
  * Usage: npx vite-node scripts/guard-daily-previews.mjs [--days N] [--write]
  *   --days N   unpublished days to inspect, starting with the next one (default 1)
@@ -48,6 +51,8 @@ const CONFIRM_PAUSE_MS = 20_000;
 const MAX_ATTEMPTS = 4;
 const MAX_CANDIDATES_TRIED = 25;
 const DEEZER_QUOTA_CODE = 4;
+// The audience's country: a track is dead when Deezer does not offer it there.
+const MARKET = "FR";
 
 const sleep = (ms) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
@@ -67,7 +72,9 @@ async function readTrack(id) {
         continue;
       }
       if (body.error) return "unknown";
-      return body.readable === false || !body.preview ? "dead" : "playable";
+      const countries = body.available_countries;
+      if (!Array.isArray(countries) || countries.length === 0) return "unknown";
+      return countries.includes(MARKET) ? "playable" : "dead";
     } catch {
       await sleep(QUOTA_PAUSE_MS);
     }
