@@ -33,6 +33,7 @@ npm run format # Prettier (write); `npm run format:check` to verify
 | `scripts/build-daily-pool.mjs` | Builds a new pool snapshot (refuses to overwrite existing version) |
 | `scripts/build-daily-golden.mjs` | Regenerates golden fixture — only run when bumping ALGO_VERSION |
 | `worker/` | Cloudflare Worker for optional analytics |
+| `reveillon/`, `src/party/`, `src/engine/party/`, `party-worker/` | New Year's Eve party game: separate page, UI, rules and Worker. See `party-worker/README.md`. French only. |
 
 ---
 

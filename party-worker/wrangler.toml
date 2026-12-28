@@ -1,0 +1,20 @@
+name = "hitstime-party"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[observability]
+enabled = true
+
+[vars]
+# Exact origins, comma-separated, without any path (see worker/wrangler.toml).
+ALLOWED_ORIGINS = "https://timpionnier.github.io,http://127.0.0.1:5173"
+
+# One Durable Object per party. It handles one request at a time, so two answers
+# arriving together cannot overwrite each other.
+[[durable_objects.bindings]]
+name = "PARTY"
+class_name = "Party"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Party"]

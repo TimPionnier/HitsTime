@@ -389,3 +389,38 @@ export async function getOnePlayback(
     cover: t?.album?.cover_medium,
   };
 }
+
+/** A search hit, before anything is known about its release year. */
+export type TrackHit = {
+  id: string;
+  title: string;
+  artist: string;
+  cover?: string;
+  previewUrl: string;
+};
+
+const TRACK_SEARCH_LIMIT = 25;
+
+/** Track search, limited to songs whose clip can be played. */
+export async function searchTracks(query: string): Promise<TrackHit[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const data = await dzRequest<{ data?: DzTrack[] }>(
+    `${API}/search/track?q=${encodeURIComponent(q)}&limit=${TRACK_SEARCH_LIMIT}`,
+  );
+  return (data.data ?? [])
+    .filter((t) => t.readable && t.preview)
+    .map((t) => ({
+      id: String(t.id),
+      title: cleanTitle(t.title),
+      artist: t.artist?.name ?? '',
+      cover: t.album?.cover_medium,
+      previewUrl: t.preview,
+    }));
+}
+
+/** Best known release year of one track. Deezer often reports a reissue: ask a human. */
+export async function getTrackYear(id: string): Promise<number | null> {
+  const dates = await fetchTrackDates([Number(id)]);
+  return parseYear(overrides[id] ?? dates.get(Number(id)));
+}

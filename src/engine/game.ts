@@ -17,14 +17,14 @@ export function shuffle<T>(arr: T[], rng: () => number = Math.random): T[] {
  * Missing neighbors count as -Infinity / +Infinity.
  * Equal years are correct on either side (≤ on both bounds).
  */
-export function isCorrectPlacement(timeline: GameTrack[], year: number, index: number): boolean {
+export function isCorrectPlacement(timeline: Pick<GameTrack, 'year'>[], year: number, index: number): boolean {
   const left = index > 0 ? timeline[index - 1].year : -Infinity;
   const right = index < timeline.length ? timeline[index].year : Infinity;
   return left <= year && year <= right;
 }
 
 /** Lowest slot index where the card would be correct (always exists in a sorted timeline). */
-export function correctIndexFor(timeline: GameTrack[], year: number): number {
+export function correctIndexFor(timeline: Pick<GameTrack, 'year'>[], year: number): number {
   for (let i = 0; i <= timeline.length; i++) {
     if (isCorrectPlacement(timeline, year, i)) return i;
   }
