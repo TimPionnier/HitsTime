@@ -12,8 +12,9 @@ import {
 } from "../../src/engine/party/state";
 import type { PartyState } from "../../src/engine/party/types";
 import { viewFor, type Viewer } from "../../src/engine/party/view";
-import { parseAction, type PartyAction } from "./actions";
-import type { PartyObjectState } from "./env";
+import { LIVE_PING, LIVE_PONG } from "../../src/engine/party/config";
+import { parseAction, parseHello, type LiveHello, type PartyAction } from "./actions";
+import type { LiveSocket, PartyObjectState } from "./env";
 import { errorResponse, json } from "./http";
 
 const STATE_KEY = "party";
@@ -23,13 +24,38 @@ const RETENTION_MS = 30 * 86_400_000;
 type JoinAction = Extract<PartyAction, { type: "join" }>;
 type GameAction = Exclude<PartyAction, JoinAction>;
 
-function viewerOf(req: Request, state: PartyState): Viewer {
-  const token = req.headers.get("authorization")?.replace(/^Bearer /, "");
+/** Far above a dozen players on two devices; more would only be abuse. */
+const MAX_LIVE_SOCKETS = 60;
+const CLOSE_NORMAL = 1000;
+const CLOSE_POLICY = 1008;
+
+function viewerOf(state: PartyState, { token, hostKey }: LiveHello): Viewer {
   const player = token ? state.players.find((other) => other.token === token) : undefined;
+  return { playerId: player?.id ?? null, isHost: hostKey === state.hostKey };
+}
+
+function credentialsOf(req: Request): LiveHello {
   return {
-    playerId: player?.id ?? null,
-    isHost: req.headers.get("x-host-key") === state.hostKey,
+    token: req.headers.get("authorization")?.replace(/^Bearer /, ""),
+    hostKey: req.headers.get("x-host-key") ?? undefined,
   };
+}
+
+/** Never throws: a phone that has just gone must not fail somebody else's action. */
+function sendView(socket: LiveSocket, state: PartyState, viewer: Viewer): void {
+  try {
+    socket.send(JSON.stringify(viewFor(state, viewer)));
+  } catch {
+    closeSocket(socket, CLOSE_NORMAL);
+  }
+}
+
+function closeSocket(socket: LiveSocket, code: number): void {
+  try {
+    socket.close(code);
+  } catch {
+    return; // Already closed.
+  }
 }
 
 function applyAction(state: PartyState, viewer: Viewer, action: GameAction): PartyResult {
@@ -56,7 +82,9 @@ function applyAction(state: PartyState, viewer: Viewer, action: GameAction): Par
 
 /** One party. The rules live in src/engine/party: this only stores and serves. */
 export class Party {
-  constructor(private readonly ctx: PartyObjectState) {}
+  constructor(private readonly ctx: PartyObjectState) {
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(LIVE_PING, LIVE_PONG));
+  }
 
   async fetch(req: Request): Promise<Response> {
     const { pathname, searchParams } = new URL(req.url);
@@ -67,7 +95,9 @@ export class Party {
     const state = await this.ctx.storage.get<PartyState>(STATE_KEY);
     if (!state) return errorResponse("not_found");
 
-    const viewer = viewerOf(req, state);
+    if (pathname.endsWith("/live")) return this.openLive(req);
+
+    const viewer = viewerOf(state, credentialsOf(req));
     if (req.method === "GET") return json(viewFor(state, viewer));
 
     const action = parseAction(body, new Date().getUTCFullYear());
@@ -76,13 +106,57 @@ export class Party {
 
     const result = applyAction(state, viewer, action);
     if (!result.ok) return errorResponse(result.error);
-    await this.ctx.storage.put(STATE_KEY, result.state);
+    await this.save(result.state);
     return json(viewFor(result.state, viewer));
+  }
+
+  /** Only a hello is expected: actions keep going through HTTP, whose failures are visible. */
+  async webSocketMessage(socket: LiveSocket, message: unknown): Promise<void> {
+    const hello = parseHello(message);
+    const state = await this.ctx.storage.get<PartyState>(STATE_KEY);
+    if (!hello || !state) {
+      closeSocket(socket, CLOSE_POLICY);
+      return;
+    }
+    const viewer = viewerOf(state, hello);
+    socket.serializeAttachment(viewer);
+    sendView(socket, state, viewer);
+  }
+
+  webSocketClose(socket: LiveSocket): void {
+    closeSocket(socket, CLOSE_NORMAL);
+  }
+
+  webSocketError(socket: LiveSocket): void {
+    closeSocket(socket, CLOSE_NORMAL);
   }
 
   /** Erases the party when its retention is over. */
   async alarm(): Promise<void> {
     await this.ctx.storage.deleteAll();
+    for (const socket of this.ctx.getWebSockets()) closeSocket(socket, CLOSE_NORMAL);
+  }
+
+  private openLive(req: Request): Response {
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return errorResponse("bad_request");
+    }
+    if (this.ctx.getWebSockets().length >= MAX_LIVE_SOCKETS) {
+      return json({ error: "too_many_connections" }, 503);
+    }
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** Stores the state, then sends each connected screen its own filtered view of it. */
+  private async save(state: PartyState): Promise<void> {
+    await this.ctx.storage.put(STATE_KEY, state);
+    for (const socket of this.ctx.getWebSockets()) {
+      // Written by webSocketMessage; null until the hello has arrived.
+      const viewer = socket.deserializeAttachment() as Viewer | null;
+      if (viewer) sendView(socket, state, viewer);
+    }
   }
 
   private async create(code: string): Promise<Response> {
@@ -101,7 +175,7 @@ export class Party {
       newToken: crypto.randomUUID(),
       now: Date.now(),
     });
-    await this.ctx.storage.put(STATE_KEY, result.state);
+    await this.save(result.state);
     return result.ok ? json({ token: result.token }) : errorResponse(result.error);
   }
 }
