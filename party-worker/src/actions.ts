@@ -51,6 +51,22 @@ function parseAnswer(value: unknown): PartyAnswer | null {
   return { index, title, artist, ownerId };
 }
 
+export type LiveHello = { token?: string; hostKey?: string };
+
+/** First message of a live connection: browsers cannot put headers on a WebSocket. */
+export function parseHello(message: unknown): LiveHello | null {
+  if (!isText(message)) return null;
+  let body: unknown;
+  try {
+    body = JSON.parse(message);
+  } catch {
+    return null;
+  }
+  if (!isFields(body) || body.type !== "hello") return null;
+  const { token, hostKey } = body;
+  return { ...(isText(token) ? { token } : {}), ...(isText(hostKey) ? { hostKey } : {}) };
+}
+
 /** Turns an untrusted body into an action, or null. */
 export function parseAction(body: unknown, currentYear: number): PartyAction | null {
   if (!isFields(body)) return null;

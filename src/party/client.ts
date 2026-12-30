@@ -50,7 +50,21 @@ function isKnownError(code: unknown): code is RequestError {
   return typeof code === "string" && code in MESSAGES;
 }
 
-async function request<T>(path: string, auth: PartyAuth, body?: unknown): Promise<T> {
+/** On a frozen network, a tap must fail visibly instead of leaving its button disabled. */
+const REQUEST_TIMEOUT_MS = 10_000;
+
+function timeoutSignal(): AbortSignal {
+  const abort = new AbortController();
+  setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+  return abort.signal;
+}
+
+async function request<T>(
+  path: string,
+  auth: PartyAuth,
+  body?: unknown,
+  signal: AbortSignal = timeoutSignal(),
+): Promise<T> {
   const headers: Record<string, string> = {};
   if (auth.token) headers.authorization = `Bearer ${auth.token}`;
   if (auth.hostKey) headers["x-host-key"] = auth.hostKey;
@@ -62,6 +76,7 @@ async function request<T>(path: string, auth: PartyAuth, body?: unknown): Promis
       method: body === undefined ? "GET" : "POST",
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   } catch {
     throw new PartyRequestError("network");
@@ -80,8 +95,19 @@ export function joinParty(code: string, name: string, pin: string): Promise<{ to
   return request(`/${code}/actions`, {}, { type: "join", name, pin });
 }
 
-export function fetchParty(code: string, auth: PartyAuth): Promise<PartyView> {
-  return request(`/${code}`, auth);
+export function fetchParty(
+  code: string,
+  auth: PartyAuth,
+  signal?: AbortSignal,
+): Promise<PartyView> {
+  return request(`/${code}`, auth, undefined, signal);
+}
+
+/** The credentials follow in the first message: a WebSocket address ends up in logs. */
+export function openLiveSocket(code: string): WebSocket {
+  const url = new URL(`${BASE_URL}/v1/parties/${code}/live`, window.location.href);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return new WebSocket(url);
 }
 
 export function sendAction(

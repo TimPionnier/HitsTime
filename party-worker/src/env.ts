@@ -7,7 +7,34 @@ export type PartyStorage = {
   deleteAll(): Promise<void>;
 };
 
-export type PartyObjectState = { storage: PartyStorage };
+/** Server end of a WebSocket. The attachment survives the object's hibernation. */
+export type LiveSocket = {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  serializeAttachment(value: unknown): void;
+  deserializeAttachment(): unknown;
+};
+
+export type PartyObjectState = {
+  storage: PartyStorage;
+  acceptWebSocket(socket: LiveSocket): void;
+  getWebSockets(): LiveSocket[];
+  setWebSocketAutoResponse(pair: WebSocketRequestResponsePair): void;
+};
+
+declare global {
+  // Workers runtime globals, missing from the DOM library.
+  class WebSocketPair {
+    0: WebSocket;
+    1: LiveSocket;
+  }
+  class WebSocketRequestResponsePair {
+    constructor(request: string, response: string);
+  }
+  interface ResponseInit {
+    webSocket?: WebSocket;
+  }
+}
 
 export type PartyStub = { fetch(request: Request): Promise<Response> };
 

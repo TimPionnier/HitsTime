@@ -3,6 +3,7 @@
  *
  *   POST /v1/parties               -> { code, hostKey }
  *   GET  /v1/parties/:code         -> what the caller may see of the party
+ *   GET  /v1/parties/:code/live    -> WebSocket pushing that same view at every change
  *   POST /v1/parties/:code/actions -> one action, answers with the new view
  */
 import type { Env } from "./env";
@@ -15,7 +16,7 @@ const MAX_BODY_BYTES = 4_096;
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 5;
 const CODE_ATTEMPTS = 5;
-const PARTY_PATH = /^\/v1\/parties\/([A-Z0-9]{5})(\/actions)?$/;
+const PARTY_PATH = /^\/v1\/parties\/([A-Z0-9]{5})(\/actions|\/live)?$/;
 
 function corsHeaders(env: Env, origin: string | null): Record<string, string> {
   const allowed = env.ALLOWED_ORIGINS.split(",").map((entry) => entry.trim());
@@ -54,7 +55,7 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (req.method === "POST" && pathname === "/v1/parties") return createParty(env);
 
   const match = PARTY_PATH.exec(pathname);
-  const expectedMethod = match?.[2] ? "POST" : "GET";
+  const expectedMethod = match?.[2] === "/actions" ? "POST" : "GET";
   if (!match || req.method !== expectedMethod) return errorResponse("not_found");
   if (Number(req.headers.get("content-length") ?? "0") > MAX_BODY_BYTES) {
     return errorResponse("bad_request");
@@ -68,6 +69,8 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
 
     const res = await route(req, env).catch(() => json({ error: "server_error" }, 500));
+    // An accepted WebSocket must be returned untouched, or the connection is lost.
+    if (res.status === 101) return res;
     const headers = new Headers(res.headers);
     for (const [name, value] of Object.entries(cors)) headers.set(name, value);
     return new Response(res.body, { status: res.status, headers });

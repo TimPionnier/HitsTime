@@ -3,26 +3,26 @@ import type { PartyView } from "../../engine/party/view";
 import {
   errorMessage,
   fetchParty,
+  openLiveSocket,
   sendAction,
   type HostAction,
   type PartyAuth,
   type PlayerAction,
 } from "../client";
-
-const POLL_MS = 1_500;
+import { startLiveLink } from "../liveLink";
 
 export type SendAction = (action: PlayerAction | HostAction) => Promise<boolean>;
 
 export type PartyConnection = {
   view: PartyView | null;
-  /** Polling trouble; clears itself when the connection is back. */
+  /** Reading trouble; clears itself when the connection is back. */
   connectionError: string | null;
   actionError: string | null;
   isSending: boolean;
   send: SendAction;
 };
 
-/** Follows a party by polling: it survives a phone that sleeps better than a socket. */
+/** Follows a party, see startLiveLink. Actions go through HTTP, whose failures are visible. */
 export function useParty(code: string, { token, hostKey }: PartyAuth): PartyConnection {
   const [view, setView] = useState<PartyView | null>(null);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -30,38 +30,31 @@ export function useParty(code: string, { token, hostKey }: PartyAuth): PartyConn
   const [isSending, setIsSending] = useState(false);
 
   const accept = useCallback((next: PartyView) => {
-    // A slow poll may land after the answer to a more recent action.
+    // A slow read may land after the answer to a more recent action.
     setView((current) => (current && current.version > next.version ? current : next));
   }, []);
 
   useEffect(() => {
-    let isStopped = false;
-    let timer: ReturnType<typeof setTimeout>;
-
-    const poll = async (): Promise<void> => {
-      clearTimeout(timer);
-      try {
-        const next = await fetchParty(code, { token, hostKey });
-        if (isStopped) return;
+    const auth = { token, hostKey };
+    const link = startLiveLink({
+      auth,
+      readView: (signal) => fetchParty(code, auth, signal),
+      openSocket: () => openLiveSocket(code),
+      onView: (next) => {
         accept(next);
         setConnectionError(null);
-      } catch (error) {
-        if (isStopped) return;
-        setConnectionError(errorMessage(error));
-      }
-      clearTimeout(timer);
-      timer = setTimeout(() => void poll(), POLL_MS);
-    };
+      },
+      onReadError: (error) => setConnectionError(errorMessage(error)),
+    });
     const onVisible = (): void => {
-      if (document.visibilityState === "visible") void poll();
+      if (document.visibilityState === "visible") link.wake();
     };
-
-    void poll();
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", link.wake);
     return () => {
-      isStopped = true;
-      clearTimeout(timer);
+      link.stop();
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", link.wake);
     };
   }, [code, token, hostKey, accept]);
 

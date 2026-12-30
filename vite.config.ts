@@ -19,6 +19,7 @@ export default defineConfig({
       // Same origin in dev, so that phones on the local network need no CORS entry.
       '/party-api': {
         target: 'http://127.0.0.1:8787',
+        ws: true,
         rewrite: (path) => path.replace(/^\/party-api/, ''),
       },
     },

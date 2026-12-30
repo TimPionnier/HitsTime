@@ -82,3 +82,7 @@ export const PARTY_ANCHORS: PartySong[] = [
       "https://cdn-images.dzcdn.net/images/cover/370483b6b448fafeeff053a1556467da/250x250-000000-80-0-0.jpg",
   },
 ];
+
+/** Heartbeat of the live connection, answered by Cloudflare without waking the party. */
+export const LIVE_PING = "ping";
+export const LIVE_PONG = "pong";

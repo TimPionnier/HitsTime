@@ -1,6 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PartyView } from "../../src/engine/party/view";
-import type { Env, PartyStorage } from "./env";
+import type { Env, LiveSocket, PartyStorage } from "./env";
 import worker, { Party } from "./index";
 
 const ORIGIN = "https://timpionnier.github.io";
@@ -22,7 +22,31 @@ class MemoryStorage implements PartyStorage {
   }
 }
 
-let parties: Map<string, { party: Party; storage: MemoryStorage }>;
+class FakeSocket implements LiveSocket {
+  views: PartyView[] = [];
+  closeCode: number | null = null;
+  isBroken = false;
+  private attachment: unknown = null;
+  send(data: string): void {
+    if (this.isBroken) throw new Error("gone");
+    this.views.push(JSON.parse(data));
+  }
+  close(code?: number): void {
+    this.closeCode = code ?? 0;
+  }
+  serializeAttachment(value: unknown): void {
+    this.attachment = structuredClone(value);
+  }
+  deserializeAttachment(): unknown {
+    return this.attachment;
+  }
+}
+
+type PartyEntry = { party: Party; storage: MemoryStorage; sockets: LiveSocket[] };
+
+vi.stubGlobal("WebSocketRequestResponsePair", class {});
+
+let parties: Map<string, PartyEntry>;
 let env: Env;
 
 beforeEach(() => {
@@ -33,14 +57,25 @@ beforeEach(() => {
       idFromName: (name) => name,
       get: (id) => {
         const key = String(id);
-        const storage = new MemoryStorage();
-        const entry = parties.get(key) ?? { party: new Party({ storage }), storage };
+        const entry = parties.get(key) ?? newEntry();
         parties.set(key, entry);
         return entry.party;
       },
     },
   };
 });
+
+function newEntry(): PartyEntry {
+  const storage = new MemoryStorage();
+  const sockets: LiveSocket[] = [];
+  const party = new Party({
+    storage,
+    acceptWebSocket: (socket) => void sockets.push(socket),
+    getWebSockets: () => sockets,
+    setWebSocketAutoResponse: () => undefined,
+  });
+  return { party, storage, sockets };
+}
 
 type Auth = { token?: string; hostKey?: string };
 
@@ -169,5 +204,105 @@ describe("party worker", () => {
     }
     expect(view.phase).toBe("finished");
     expect(view.recap).toHaveLength(4);
+  });
+});
+
+describe("live connection", () => {
+  let code: string;
+  let hostKey: string;
+  let path: string;
+  let entry: PartyEntry;
+
+  beforeEach(async () => {
+    ({ code, hostKey } = await create());
+    path = `/v1/parties/${code}/actions`;
+    entry = parties.get(code)!;
+  });
+
+  async function connect(hello?: unknown): Promise<FakeSocket> {
+    const socket = new FakeSocket();
+    entry.sockets.push(socket);
+    if (hello !== undefined) await entry.party.webSocketMessage(socket, JSON.stringify(hello));
+    return socket;
+  }
+
+  async function joinAs(name: string): Promise<string> {
+    return (await call(path, { type: "join", name, pin: "1234" })).data.token;
+  }
+
+  it("pushes every change to each screen, filtered for its viewer", async () => {
+    const [ana, bob] = [await joinAs("Ana"), await joinAs("Bob")];
+    const anaSocket = await connect({ type: "hello", token: ana });
+    const bobSocket = await connect({ type: "hello", token: bob });
+    const screen = await connect({ type: "hello", hostKey });
+    expect(anaSocket.views).toHaveLength(1);
+
+    for (const [i, themeId] of ["love", "teen", "tears"].entries()) {
+      await call(path, { type: "submit", themeId, song: songAt(i) }, { token: ana });
+    }
+    expect(anaSocket.views.at(-1)?.mySongs.love.title).toBe("Alpha");
+    expect(JSON.stringify(bobSocket.views)).not.toContain("Alpha");
+    expect(JSON.stringify(screen.views)).not.toContain("Alpha");
+
+    await call(path, { type: "start" }, { hostKey });
+    expect(screen.views.at(-1)?.game?.clipTrackId).toBeTruthy();
+    expect(bobSocket.views.at(-1)?.game?.clipTrackId).toBeNull();
+    expect(bobSocket.views.at(-1)?.version).toBe(screen.views.at(-1)?.version);
+  });
+
+  it("sends nothing before the hello, and the public view to a stranger", async () => {
+    const silent = await connect();
+    const stranger = await connect({ type: "hello", token: "nope", hostKey: "nope" });
+    await joinAs("Ana");
+    expect(silent.views).toEqual([]);
+    expect(stranger.views.at(-1)).toMatchObject({ meId: null, isHost: false, mySongs: {} });
+  });
+
+  it("closes a connection that says anything else", async () => {
+    for (const message of [
+      "{",
+      '"hello"',
+      '{"type":"start"}',
+      new ArrayBuffer(2),
+      "x".repeat(500),
+    ]) {
+      const socket = await connect();
+      await entry.party.webSocketMessage(socket, message);
+      expect(socket.closeCode).toBe(1008);
+      expect(socket.views).toEqual([]);
+    }
+  });
+
+  it("completes an action even when another screen's connection is broken", async () => {
+    const broken = await connect({ type: "hello" });
+    broken.isBroken = true;
+    const healthy = await connect({ type: "hello" });
+    expect(await joinAs("Ana")).toBeTruthy();
+    expect(broken.closeCode).toBe(1000);
+    expect(healthy.views.at(-1)?.players).toHaveLength(1);
+  });
+
+  it("tells a removed player's screen that it is out", async () => {
+    const token = await joinAs("Ana");
+    const socket = await connect({ type: "hello", token });
+    const playerId = socket.views[0].meId;
+    await call(path, { type: "remove", playerId }, { hostKey });
+    expect(socket.views.at(-1)?.meId).toBeNull();
+  });
+
+  it("refuses plain requests, unknown parties and an excess of connections", async () => {
+    const live = `/v1/parties/${code}/live`;
+    expect((await call(live)).status).toBe(400);
+    expect((await call("/v1/parties/ZZZZZ/live")).status).toBe(404);
+    expect((await call(live, {})).status).toBe(404);
+    for (let i = 0; i < 60; i++) await connect();
+    const upgrade = new Request(`https://api.test${live}`, { headers: { upgrade: "websocket" } });
+    expect((await worker.fetch(upgrade, env)).status).toBe(503);
+  });
+
+  it("closes everything when the party is erased", async () => {
+    const socket = await connect({ type: "hello" });
+    await entry.party.alarm();
+    expect(socket.closeCode).toBe(1000);
   });
 });
